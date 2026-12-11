@@ -86,6 +86,7 @@
 <script type="module">
 import {
   makeEditorState, selectCell, enterCellEdit, cancelCellEdit, commitCellText, undo, redo,
+  canInlineEditCell,
 } from "./cell_edit_state.mjs";
 import { postCellSaveApply } from "./save_apply_bridge.mjs";
 
@@ -210,6 +211,11 @@ function renderTable(t,guides){
 /* 인라인 편집 */
 function startEdit(cellId,td){
   const cell=cellState.documentModel.cells.find(c=>c.cellId===cellId); if(!cell) return;
+  // 문단이 2개 이상인 셀은 한 줄 입력으로 고치면 문단 전체가 대체된다(D-1) — 편집 대신 안내
+  if(!canInlineEditCell(cell)){
+    setStatus("fail",`이 칸은 문단이 ${cell.paragraphs.length}개라 이 화면에서 편집할 수 없습니다(문단 편집 기능 준비 중). 내용은 그대로 보존됩니다.`);
+    return;
+  }
   selCellId=cellId;
   cellState=enterCellEdit(selectCell(cellState,cellId));
   const inp=document.createElement("input"); inp.className="cell-inp"; inp.value=cell.text||"";
@@ -291,6 +297,17 @@ const drop=$("drop");
 ["dragenter","dragover"].forEach(ev=>drop.addEventListener(ev,(e)=>{e.preventDefault();drop.classList.add("over");}));
 ["dragleave","drop"].forEach(ev=>drop.addEventListener(ev,(e)=>{e.preventDefault();drop.classList.remove("over");}));
 drop.addEventListener("drop",(e)=>{ const f=e.dataTransfer?.files?.[0]; if(f) uploadFile(f); });
+/* 시작 시 편집 서버 연결 확인(D-3) — 정적 서버만 있으면 열기·샘플이 모두 실패한다 */
+async function checkServer(){
+  try{
+    const r=await fetch("/api/web-office/health");
+    if(!r.ok) throw new Error("HTTP "+r.status);
+  }catch(e){
+    setStatus("fail","편집 서버에 연결되지 않았습니다. 서버를 실행한 뒤 이 화면을 다시 여세요.");
+    ["pickBtn","sampleBtn"].forEach(id=>{ $(id).disabled=true; });
+  }
+}
+checkServer();
 window.__cleanReady=true;
 </script>
 </body>

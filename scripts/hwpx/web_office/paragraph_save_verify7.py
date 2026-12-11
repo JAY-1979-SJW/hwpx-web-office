@@ -18,12 +18,13 @@ V4/V5/V6 는 정상 검증된다.
 - V7_READBACK_MATCH            : V1 PASS && output 존재
 """
 from __future__ import annotations
+
 import zipfile
 from pathlib import Path
 from typing import Any
 
+from .cell_save_verify7 import _output_under_sandbox, xml_text_count
 from .para_edit_model import Paragraph
-from .cell_save_verify7 import _output_under_sandbox
 
 
 def _read_blob(zip_path: Path) -> str:
@@ -189,7 +190,9 @@ def verify7_paragraphs(
             if entry.get("commandType") == "APPLY_PARA_FORMAT":
                 continue
             after = entry.get("afterText", "")
-            if after and after not in blob:
+            # blob 은 XML 원문이라 & < > 가 &amp; &lt; &gt; 로 저장돼 있다 —
+            # 이스케이프형까지 세야 거짓 FAIL 이 없다(E0 D-6, 대표님 12-11 18:14)
+            if after and xml_text_count(blob, after) == 0:
                 v2 = "FAIL"
                 findings.append({"code": "V2_AFTER_TEXT_MISSING",
                                           "paragraphId": entry["paragraphId"],

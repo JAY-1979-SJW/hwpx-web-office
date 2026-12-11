@@ -114,4 +114,7 @@ def test_editor_clean_saves_as_sandbox_copy():
     assert "editInPlace:false" in html
     assert "d.editedInPlace?null" in html
     bridge = (VIEWER / "save_apply_bridge.mjs").read_text(encoding="utf-8")
-    assert "editInPlace = true" in bridge   # 다른 화면 기본값 유지
+    # 12-11 17:32 대표님 결정 — 브리지 기본값도 «새 사본»(원본 직접 수정은 명시 때만)
+    assert "DEFAULT_EDIT_IN_PLACE = false" in bridge
+    assert "editInPlace = DEFAULT_EDIT_IN_PLACE" in bridge
+    assert "editInPlace = true" not in bridge

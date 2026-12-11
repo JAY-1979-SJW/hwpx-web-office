@@ -48,6 +48,15 @@ export function enterCellEdit(state) {
   return { ...state, editorMode: MODE_CELL_EDIT };
 }
 
+/* 한 줄 입력(<input>)으로 편집해도 되는 셀인가.
+ * 문단이 둘 이상인 셀은 값 한 문자열로 전체가 대체돼 문단 수·서식이 사라진다
+ * (D-1, 03-4 의 문단 10개 틀). 문단 단위 편집(E1)이 생기기 전까지는 막는다.
+ * paragraphs 정보가 없으면(구형 모델) 막지 않는다. */
+export function canInlineEditCell(cell) {
+  const paras = cell && cell.paragraphs;
+  return !(Array.isArray(paras) && paras.length >= 2);
+}
+
 export function cancelCellEdit(state) {
   return { ...state, editorMode: state.activeCellId
               ? MODE_CELL_SELECT : MODE_READ_ONLY };

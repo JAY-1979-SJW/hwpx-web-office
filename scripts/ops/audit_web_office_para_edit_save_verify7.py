@@ -71,6 +71,9 @@ ALLOWED_CHANGED_FILES = [
     "tests/test_web_office_writer_para_plan.py",            # 신규
 ]
 
+if str(PR) not in sys.path:
+    sys.path.insert(0, str(PR))
+from scripts.hwpx.web_office.lock_pins import lock_diff_argv  # 승인된 변경 파일은 핀으로 잠금
 BASELINE_COMMIT = "aeab86a"
 
 
@@ -102,7 +105,7 @@ def _check_unchanged() -> list[dict]:
     for rel in UNCHANGED_FILES:
         try:
             r = subprocess.run(
-                ["git", "diff", BASELINE_COMMIT, "--", rel],
+                lock_diff_argv(BASELINE_COMMIT, rel),
                 capture_output=True, text=True, cwd=str(PR), timeout=20)
         except (FileNotFoundError, subprocess.TimeoutExpired) as e:
             findings.append({"code": "GIT_DIFF_FAILED", "level": "WARN",

@@ -134,8 +134,10 @@ export function mountWebOffice(root) {
           || (model.sourceRef && model.sourceRef.sha256),
         dryRunOnly: false,
         commandLog: [command],
-        // 대표님 지시(2026-07-24 정책 개정) — 원본 직접 수정.
-        editInPlace: true,
+        // 기본은 새 사본 저장(대표님 12-11 17:32). 서버가 돌려주는 sourcePath
+        // (새 sandbox 산출물)를 아래에서 이어받아 다음 편집의 기준으로 쓴다.
+        // 원본 직접 수정(§4.3)은 서버가 허용하고 요청이 명시할 때만 동작한다.
+        editInPlace: false,
       }),
     });
     const env = await res.json();
@@ -447,8 +449,9 @@ export function mountWebOffice(root) {
         body: JSON.stringify({
           sourcePath: loaded.sourcePath, paragraphId: pid,
           rangeAnchor, rangeFocus, overrides,
-          // 대표님 지시(2026-07-24 정책 개정) — 원본 직접 수정.
-          editInPlace: true,
+          // 기본은 새 사본 저장(대표님 12-11 17:32) — 서버가 돌려주는
+          // sourcePath(새 sandbox 산출물)를 아래에서 이어받는다.
+          editInPlace: false,
         }),
       });
       const env = await res.json();

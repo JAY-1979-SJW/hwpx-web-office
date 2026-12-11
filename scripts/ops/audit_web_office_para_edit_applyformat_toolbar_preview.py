@@ -1,4 +1,4 @@
-﻿"""WEB-OFFICE-PARA-EDIT-APPLYFORMAT-TOOLBAR-PREVIEW-01 준공검사.
+"""WEB-OFFICE-PARA-EDIT-APPLYFORMAT-TOOLBAR-PREVIEW-01 준공검사.
 
 read-only toolbar preview 의 정적·동적 검증:
   - payload additive (styles.charPrDefs) 노출 정합
@@ -22,6 +22,9 @@ if str(PR) not in sys.path:
 PREVIEW_TSX = (PR / "frontend/web_office_viewer/components/"
                       "WebOfficeFormatPreview.tsx")
 RENDER_PAYLOAD = (PR / "scripts/hwpx/web_office/render_payload.py")
+if str(PR) not in sys.path:
+    sys.path.insert(0, str(PR))
+from scripts.hwpx.web_office.lock_pins import lock_diff_argv  # 승인된 변경 파일은 핀으로 잠금
 BASELINE_COMMIT = "b992ad6"  # 중첩표 읽기/쓰기 대칭 준공 후 갱신 (f119308 → b992ad6)
 
 # dc9e6ad ApplyFormat closeout 의 시공 자재 — 본 공정에서 무수정
@@ -135,7 +138,7 @@ def _check_locked_files() -> list[dict]:
     for rel in LOCKED_FILES_VS_BASELINE:
         try:
             r = subprocess.run(
-                ["git", "diff", BASELINE_COMMIT, "--", rel],
+                lock_diff_argv(BASELINE_COMMIT, rel),
                 capture_output=True, text=True, cwd=str(PR), timeout=20)
         except (FileNotFoundError, subprocess.TimeoutExpired) as e:
             findings.append({"code": "GIT_DIFF_FAILED", "level": "WARN",

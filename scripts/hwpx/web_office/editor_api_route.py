@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import shutil
 import tempfile
 import uuid
 import zipfile
@@ -27,6 +28,17 @@ from .save_apply_bridge import apply_cell_save_request
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 SCHEMA_VERSION = "web_office_editor_api_v1"
 MODE = "SANDBOX_ONLY"
+_TRUE_WORDS = {"1", "true", "yes", "on"}
+
+
+def _in_place_enabled() -> bool:
+    """서버가 in-place 요청을 받아들이는가.
+
+    앱 통합 시에는 HWPX_WEB_OFFICE_DISABLE_IN_PLACE=1 로 서버에서 끈다
+    (대표님 12-11 17:32). 켜져 있어도 요청이 명시할 때만 동작한다.
+    """
+    raw = os.environ.get("HWPX_WEB_OFFICE_DISABLE_IN_PLACE", "")
+    return raw.strip().lower() not in _TRUE_WORDS
 
 try:
     from fastapi import FastAPI, File, UploadFile
@@ -55,6 +67,9 @@ def _envelope(status: str, data: dict[str, Any],
         "schemaVersion": SCHEMA_VERSION,
         "requestId": _request_id(),
         "status": status,
+        # 기본 저장이 새 사본(원본 무수정)이라는 계약. 저장소 가드
+        # (audit_web_office_app_structure_drift·server_monitor)가 이 값을 고정으로
+        # 본다. in-place 허용 여부는 health 의 inPlaceAllowed 가 실제 상태를 알린다.
         "mode": MODE,
         "sourceMutationAllowed": False,
         "data": data,
@@ -71,6 +86,21 @@ def _strip_public_paths(response: dict[str, Any]) -> dict[str, Any]:
 _INPLACE_OK_VERDICTS = {"PASS", "PARTIAL", "DRY_RUN_OK"}
 
 
+def _in_place_refusal(source_rel: str) -> tuple[str, str | None] | None:
+    """in-place 를 거부해야 하면 (사유, 구역) — 해도 되면 None.
+
+    세 저장 경로(cell·para·apply-format)가 같은 판정을 쓴다. 예전에는
+    apply-format 만 이 검사를 건너뛰어 읽기 전용 구역을 덮을 수 있었다(D-7).
+    """
+    if not _in_place_enabled():
+        return "DISABLED_BY_SERVER", None
+    from .read_only_zones import is_read_only, zone_of
+    # §4.4 — 읽기 전용 자산(카탈로그 템플릿 등)은 절대 in-place 로 덮지 않는다.
+    if is_read_only(source_rel):
+        return "READ_ONLY_ZONE", zone_of(source_rel)
+    return None
+
+
 def _apply_in_place_if_requested(
     result: dict[str, Any], *, source_rel: str, project_root: Path,
 ) -> str:
@@ -82,6 +112,11 @@ def _apply_in_place_if_requested(
     덮어쓴다 — "검증 안 된 내용을 원본에 바로 쓰는" 것이 아니라
     "검증까지 끝난 결과를 원본에 반영"하는 순서를 지킨다. 반환값은
     다음 편집이 이어받을 sourcePath(원본 그대로, 새 사본 아님).
+
+    2026-12-11: 기본 저장은 새 사본으로 되돌렸고(요청이 editInPlace:true 를
+    명시해야만 여기 도달), 서버 스위치(HWPX_WEB_OFFICE_DISABLE_IN_PLACE)로
+    끌 수 있다. 반영 뒤에는 응답에 새 sourceDocumentHash 를 실어, 클라이언트가
+    옛 해시로 계속 보내다 거부되는 일(D-4)을 피할 수 있게 한다.
     """
     out_path_str = result.get("outputPath")
     if not out_path_str or result.get("verdict") not in _INPLACE_OK_VERDICTS:
@@ -89,18 +124,16 @@ def _apply_in_place_if_requested(
     out_path = Path(out_path_str)
     if not out_path.is_file():
         return source_rel
-    # §4.4 — 읽기 전용 자산(카탈로그 템플릿 등)은 절대 in-place 로 덮지
-    # 않는다. 원본 직접 수정은 사용자 소유 문서에만 허용한다. 여기서 막지
-    # 않으면 카탈로그 서식(채움의 원천 라이브러리)이 편집 저장 한 번에
-    # 사라진다. 사본(out_path)은 지우지 않고 그대로 돌려준다.
-    from .read_only_zones import is_read_only, zone_of
-    if is_read_only(source_rel):
+    # 거부해도 사본(out_path)은 지우지 않고 그대로 돌려준다.
+    refusal = _in_place_refusal(source_rel)
+    if refusal is not None:
+        reason, zone = refusal
         result["editedInPlace"] = False
-        result["inPlaceRefused"] = "READ_ONLY_ZONE"
-        result["readOnlyZone"] = zone_of(source_rel)
+        result["inPlaceRefused"] = reason
+        if zone is not None:
+            result["readOnlyZone"] = zone
         return source_rel
     src_path = (project_root / source_rel).resolve()
-    import shutil
     shutil.copyfile(out_path, src_path)
     try:
         out_path.unlink()
@@ -108,7 +141,44 @@ def _apply_in_place_if_requested(
         pass
     result["outputPath"] = str(src_path)
     result["editedInPlace"] = True
+    result["sourceDocumentHash"] = hashlib.sha256(
+        src_path.read_bytes()).hexdigest()
     return source_rel
+
+
+def _discard_failed_output(result: dict[str, Any]) -> None:
+    """verify7 FAIL 로 끝난 산출물은 지우고 응답에서 파일명을 뺀다(D-9).
+
+    검증을 통과하지 못한 파일이 다운로드 200 으로 나가면 «저장 거부» 를
+    받은 사용자도 깨졌을 수 있는 파일을 받게 된다.
+    """
+    if result.get("verdict") != "FAIL":
+        return
+    out = result.get("outputPath")
+    if out:
+        try:
+            Path(out).unlink(missing_ok=True)
+        except OSError:
+            pass
+    if result.get("outputFileName"):
+        result["outputFileName"] = None
+        result["outputDiscarded"] = True
+
+
+def _resolve_output_download(out_dir: Path, filename: str) -> Path | None:
+    """다운로드 대상 해석 — 출력 폴더 «안» 의 파일만. 아니면 None.
+
+    예전의 `str(target).startswith(str(out_dir))` 는 구분자 없는 접두 비교라
+    `web_office_edits_secret/` 같은 형제 폴더를 통과시켰다(D-9).
+    """
+    root = out_dir.resolve()
+    try:
+        target = (root / filename).resolve()
+    except (OSError, ValueError):
+        return None
+    if not target.is_relative_to(root) or not target.is_file():
+        return None
+    return target
 
 
 def call_health() -> dict[str, Any]:
@@ -116,13 +186,38 @@ def call_health() -> dict[str, Any]:
         "loadEndpoint": "/api/web-office/hwpx-load",
         "saveEndpoint": "/api/web-office/cell-save-apply",
         "pipelineReady": True,
+        # 서버가 in-place(원본 직접 수정) 요청을 받는지 — 화면 안내용
+        "inPlaceAllowed": _in_place_enabled(),
     })
+
+
+def _rebind_source_path(result: dict[str, Any], requested: Any,
+                       project_root: Path) -> None:
+    """파싱 캐시 적중분의 경로 필드를 «이번 요청 파일» 로 바로잡는다(D-5).
+
+    캐시 키는 내용 해시라 같은 내용의 다른 파일(예: 같은 문서의 두 번째
+    업로드 사본)이 적중하면 첫 파일의 경로가 그대로 실려 나온다. 그러면
+    클라이언트가 다른 사용자/세션의 사본을 편집·저장하게 된다.
+    """
+    from .editor_file_bridge import _resolve_project_hwpx
+    try:
+        _path, rel = _resolve_project_hwpx(project_root, requested)
+    except ValueError:
+        return
+    result["sourcePath"] = rel
+    dm = result.get("documentModel")
+    if isinstance(dm, dict):
+        dm["sourceDocumentPath"] = rel
+    rp = result.get("renderPayload")
+    if isinstance(rp, dict):
+        rp.setdefault("sourceRef", {})["path"] = rel
 
 
 def call_hwpx_load(request: dict[str, Any],
                    *, project_root: Path = PROJECT_ROOT) -> dict[str, Any]:
     result = load_hwpx_for_editor(request, project_root=project_root)
     if result.get("verdict") == "PASS":
+        _rebind_source_path(result, request.get("sourcePath"), project_root)
         return _envelope("SUCCESS", result)
     return _envelope("FAILED", result, [{
         "code": result.get("reason", "LOAD_REJECTED"),
@@ -145,6 +240,50 @@ UPLOAD_MAX_BYTES = int(
     os.environ.get("HWPX_WEB_OFFICE_UPLOAD_MAX_BYTES", str(30 * 1024 * 1024)))
 
 
+# 압축 해제 크기·항목 수 상한(압축 폭탄 방어, D-14). 업로드 상한은 «압축된»
+# 크기라 zip 이 수 GB 로 풀리는 것을 막지 못한다. 환경변수로 조정한다.
+UPLOAD_MAX_UNCOMPRESSED_BYTES = int(os.environ.get(
+    "HWPX_WEB_OFFICE_UPLOAD_MAX_UNCOMPRESSED_BYTES",
+    str(100 * 1024 * 1024)))
+UPLOAD_MAX_ZIP_ENTRIES = int(os.environ.get(
+    "HWPX_WEB_OFFICE_UPLOAD_MAX_ZIP_ENTRIES", "2000"))
+
+
+def _zip_limit_violation(content: bytes) -> tuple[str, str] | None:
+    """압축 해제 크기·항목 수가 상한을 넘으면 (코드, 메시지), 아니면 None.
+
+    zip 헤더의 file_size 는 위조할 수 있으므로 선언값 합계만 믿지 않고,
+    상한까지 «실제로 풀어서» 센다(상한을 넘는 순간 중단 — 메모리 폭주 없음).
+    """
+    cap = UPLOAD_MAX_UNCOMPRESSED_BYTES
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as z:
+            infos = z.infolist()
+            if len(infos) > UPLOAD_MAX_ZIP_ENTRIES:
+                return ("ZIP_TOO_MANY_ENTRIES",
+                        f"압축 항목이 너무 많습니다(최대 {UPLOAD_MAX_ZIP_ENTRIES}개).")
+            too_big = ("ZIP_TOO_LARGE_UNCOMPRESSED",
+                       f"압축을 풀면 너무 큽니다(최대 {cap // (1024 * 1024)}MB).")
+            if sum(i.file_size for i in infos) > cap:
+                return too_big
+            total = 0
+            for info in infos:
+                if info.is_dir():
+                    continue
+                with z.open(info) as fh:
+                    while True:
+                        chunk = fh.read(1 << 20)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > cap:
+                            return too_big
+    except (zipfile.BadZipFile, NotImplementedError, RuntimeError, OSError,
+            EOFError):
+        return ("NOT_A_ZIP", "유효한 HWPX 파일이 아닙니다(zip 해석 실패).")
+    return None
+
+
 def _api_upload_dir() -> Path:
     # 업로드 sandbox — 프로젝트 내부라 hwpx-load 경계검증을 통과한다.
     configured = os.environ.get("HWPX_WEB_OFFICE_API_UPLOAD_DIR")
@@ -161,7 +300,7 @@ def call_hwpx_upload(filename: str, content: bytes,
     보안 설계 — 서버는 사용자 PC 경로에 일절 접근하지 않는다. 브라우저가
     사용자 동의(파일 선택/드래그)로 보낸 바이트만 받아 sandbox 에만 기록하고,
     저장 파일명은 내용 해시로 생성한다(사용자 파일명 신뢰 안 함 → 경로주입
-    차단). 로드는 hwpx-load 와 동일 파이프라인이라 원본 무수정 원칙 유지.
+    차단). 로드는 hwpx-load 와 동일 파이프라인이다.
     """
     name = str(filename or "").strip()
     if not name.lower().endswith(".hwpx"):
@@ -185,11 +324,19 @@ def call_hwpx_upload(filename: str, content: bytes,
             "FAILED", {"verdict": "REJECTED", "reason": "NOT_A_ZIP"},
             [{"code": "NOT_A_ZIP",
               "message": "유효한 HWPX 파일이 아닙니다(zip 컨테이너 아님)."}])
-    # 안전한 저장 파일명 — 내용 sha256(사용자 파일명 미신뢰 → 경로 traversal 차단)
+    violation = _zip_limit_violation(content)
+    if violation is not None:
+        return _envelope(
+            "FAILED", {"verdict": "REJECTED", "reason": violation[0]},
+            [{"code": violation[0], "message": violation[1]}])
+    # 안전한 저장 파일명 — 내용 sha256 + 업로드별 무작위 id. 사용자 파일명은
+    # 믿지 않는다(경로 traversal 차단). 무작위 id 가 없으면 같은 내용을 올린
+    # 모든 사용자/세션이 한 파일을 공유해, 누군가의 in-place 저장이 다음
+    # 업로더에게 «이미 편집된 사본» 으로 보인다(D-5).
     digest = hashlib.sha256(content).hexdigest()[:16]
-    safe_path = _api_upload_dir() / f"upload_{digest}.hwpx"
-    if not safe_path.exists():
-        safe_path.write_bytes(content)
+    safe_path = (_api_upload_dir()
+                 / f"upload_{digest}_{uuid.uuid4().hex[:12]}.hwpx")
+    safe_path.write_bytes(content)
     rel = safe_path.resolve().relative_to(project_root.resolve()).as_posix()
     # 동일 로드 파이프라인 재사용 — 프로젝트 상대경로라 경계검증을 통과한다.
     return call_hwpx_load(
@@ -211,6 +358,7 @@ def call_cell_save_apply(
         _apply_in_place_if_requested(
             result, source_rel=request.get("sourcePath"),
             project_root=project_root)
+    _discard_failed_output(result)
     public_result = _strip_public_paths(result)
     if result.get("verdict") in {"PASS", "DRY_RUN_OK", "NOOP"}:
         return _envelope("SUCCESS", public_result)
@@ -247,6 +395,7 @@ def call_para_save_apply(
         _apply_in_place_if_requested(
             result, source_rel=request.get("sourcePath"),
             project_root=project_root)
+    _discard_failed_output(result)
     public_result = _strip_public_paths(result)
     if result.get("verdict") in {"PASS", "PARTIAL", "PARTIAL_DRY_RUN_OK",
                                  "DRY_RUN_OK", "NOOP"}:
@@ -316,19 +465,23 @@ def call_apply_format(
             tmp_dir=out_dir,
         )
     except ValueError as exc:
+        out_path.unlink(missing_ok=True)
         return _envelope("FAILED", {"verdict": "REJECTED"}, [{
             "code": "APPLY_FORMAT_ERROR", "message": str(exc)}])
 
     if result.get("verdict") != "PASS":
+        # 검증 실패 산출물은 남기지 않는다(D-9) — 다운로드 대상이 되지 않게
+        out_path.unlink(missing_ok=True)
         return _envelope("FAILED", _strip_public_paths(result), [{
             "code": "APPLY_FORMAT_REJECTED",
             "message": str(result.get("rejected") or result.get("verdict"))}])
 
     public = _strip_public_paths(result)
-    if request.get("editInPlace") and out_path.is_file():
+    refusal = (_in_place_refusal(source_rel)
+               if request.get("editInPlace") and out_path.is_file() else None)
+    if request.get("editInPlace") and out_path.is_file() and refusal is None:
         # 대표님 지시(2026-07-24 정책 개정) — 검증까지 끝난 sandbox 결과를
         # 원본 파일에 그대로 덮어쓴다. sourcePath 는 원본 그대로 유지.
-        import shutil
         shutil.copyfile(out_path, source_path)
         try:
             out_path.unlink()
@@ -336,7 +489,15 @@ def call_apply_format(
             pass
         public["sourcePath"] = source_rel
         public["editedInPlace"] = True
+        public["sourceDocumentHash"] = hashlib.sha256(
+            source_path.read_bytes()).hexdigest()
     else:
+        if refusal is not None:
+            # 읽기 전용 구역·서버 스위치 — 원본은 그대로, 사본을 이어받는다(D-7)
+            public["editedInPlace"] = False
+            public["inPlaceRefused"] = refusal[0]
+            if refusal[1] is not None:
+                public["readOnlyZone"] = refusal[1]
         # 다음 편집이 이어받을 새 sourcePath(sandbox 산출물) — 원본은 무수정.
         new_rel = out_path.resolve().relative_to(
             project_root.resolve()).as_posix()
@@ -409,14 +570,63 @@ def call_ai_fill(request: dict[str, Any]) -> dict[str, Any]:
     }])
 
 
+_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp",
+                   ".tif", ".tiff", ".pdf"}
+_FORM_SUFFIXES = {".hwp", ".hwpx"}
+
+
+def _allowed_source_dirs() -> list[Path]:
+    """프로젝트 밖에서 소스 파일(예: 사업자등록증 이미지)을 읽어도 되는 폴더.
+
+    환경변수 HWPX_WEB_OFFICE_SOURCE_DIRS(경로 구분자로 여러 개). 기본은 비어
+    있어 프로젝트 안 파일만 허용한다.
+    """
+    raw = os.environ.get("HWPX_WEB_OFFICE_SOURCE_DIRS", "")
+    return [Path(d).resolve() for d in raw.split(os.pathsep) if d.strip()]
+
+
+def _resolve_client_file(raw: Any, *, suffixes: set[str],
+                         extra_roots: list[Path] | None = None) -> Path:
+    """클라이언트가 보낸 경로를 «허용된 폴더 안의 실재 파일» 로 해석한다.
+
+    절대경로·`..`·심볼릭 링크로 프로젝트 밖(또는 허용 폴더 밖)을 가리키면
+    ValueError. 해석은 항상 resolve() 후의 실제 경로로 판정한다(D-8).
+    """
+    if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
+        raise ValueError("path is required")
+    root = PROJECT_ROOT.resolve()
+    requested = Path(raw)
+    candidate = (requested if requested.is_absolute()
+                 else root / requested).resolve()
+    roots = [root, *(extra_roots or [])]
+    if not any(candidate.is_relative_to(r) for r in roots):
+        raise ValueError("path is outside the allowed folders")
+    if candidate.suffix.lower() not in suffixes:
+        raise ValueError(f"unsupported file type: {candidate.suffix.lower()}")
+    if not candidate.is_file():
+        raise ValueError("file does not exist")
+    return candidate
+
+
+def _invalid_path(exc: ValueError) -> dict[str, Any]:
+    return _envelope("FAILED", {"ok": False, "error": "INVALID_SOURCE_PATH"}, [{
+        "code": "INVALID_SOURCE_PATH", "message": str(exc)}])
+
+
 def call_source_extract(request: dict[str, Any]) -> dict[str, Any]:
     """소스 문서(사업자등록증 등) 이미지에서 Claude 비전으로 값 추출. §4/§9 준수.
 
     응답에는 마스킹 미리보기만 노출하고, 실제 값(source)은 채움용으로 함께 반환."""
     from .ai_source_extract import extract_source, masked_preview
-    image_path = str(request.get("imagePath") or "")
+    try:
+        # 외부 비전 AI 로 보내기 전에 경로를 검증한다 — 임의 파일 유출 차단(D-8)
+        image = _resolve_client_file(
+            request.get("imagePath"), suffixes=_IMAGE_SUFFIXES,
+            extra_roots=_allowed_source_dirs())
+    except ValueError as exc:
+        return _invalid_path(exc)
     doc_type = str(request.get("docType") or "사업자등록증")
-    result = extract_source(image_path, doc_type=doc_type)
+    result = extract_source(str(image), doc_type=doc_type)
     if result.get("ok"):
         result["maskedPreview"] = masked_preview(result.get("source", {}))
         return _envelope("SUCCESS", result)
@@ -486,7 +696,12 @@ def call_prepare_form(request: dict[str, Any]) -> dict[str, Any]:
     if not src:
         return _envelope("FAILED", {"ok": False, "error": "NO_SOURCE"},
                          [{"code": "NO_SOURCE", "message": "sourcePath or formId required"}])
-    result = prepare_form(str(src))
+    try:
+        # 프로젝트 밖·비 hwp/hwpx 경로는 복사·변환 전에 거부한다(D-8)
+        safe = _resolve_client_file(src, suffixes=_FORM_SUFFIXES)
+    except ValueError as exc:
+        return _invalid_path(exc)
+    result = prepare_form(safe.relative_to(PROJECT_ROOT.resolve()).as_posix())
     if result.get("ok"):
         return _envelope("SUCCESS", result)
     return _envelope("FAILED", result, [{
@@ -592,6 +807,23 @@ if _FASTAPI_AVAILABLE:
         sourcePath: str | None = None
 
 
+_LOCAL_ORIGIN_REGEX = r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$"
+
+
+def _cors_settings() -> dict[str, Any]:
+    """CORS 허용 범위 — 기본은 localhost 계열만(D-8).
+
+    편집 화면은 같은 서버에서 정적으로 서빙되므로(/web-office) 같은 출처 호출은
+    CORS 와 무관하다. 다른 출처가 필요하면 HWPX_WEB_OFFICE_CORS_ORIGINS 에
+    쉼표로 목록을 준다(목록을 주면 그것만 허용, '*' 는 명시했을 때만).
+    """
+    raw = os.environ.get("HWPX_WEB_OFFICE_CORS_ORIGINS", "").strip()
+    if not raw:
+        return {"allow_origin_regex": _LOCAL_ORIGIN_REGEX}
+    origins = [o.strip() for o in raw.split(",") if o.strip()]
+    return {"allow_origins": origins}
+
+
 def create_app() -> Any:
     if not _FASTAPI_AVAILABLE:
         return None
@@ -599,9 +831,9 @@ def create_app() -> Any:
     app = FastAPI(title="HWPX Web Office Editor API", version="1.0.0")
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
         allow_methods=["GET", "POST"],
         allow_headers=["*"],
+        **_cors_settings(),
     )
 
     # 정적 자원(no-cache) — 브라우저가 .mjs/.html 을 휴리스틱 캐시해 코드
@@ -695,9 +927,8 @@ def create_app() -> Any:
     @app.get("/api/web-office/download/{filename}")
     def download(filename: str):
         """편집본(sandbox) HWPX 다운로드. 경로 안전: output_dir 밖 접근 차단."""
-        out_dir = _api_output_dir().resolve()
-        target = (out_dir / filename).resolve()
-        if not str(target).startswith(str(out_dir)) or not target.is_file():
+        target = _resolve_output_download(_api_output_dir(), filename)
+        if target is None:
             return JSONResponse(status_code=404, content={"error": "OUTPUT_NOT_FOUND"})
         return FileResponse(str(target), filename=Path(filename).name,
                             media_type="application/octet-stream")

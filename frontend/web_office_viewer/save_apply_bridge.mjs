@@ -1,5 +1,7 @@
 export const CELL_SAVE_APPLY_OPERATION = "CELL_SAVE_APPLY";
 export const DEFAULT_CELL_SAVE_ENDPOINT = "/api/web-office/cell-save-apply";
+// 저장 기본값 = 새 사본(원본 무수정). true 는 호출자가 명시해야 한다.
+export const DEFAULT_EDIT_IN_PLACE = false;
 
 export function unwrapBackendSaveApplyResponse(body) {
   if (body && body.status === "SUCCESS" && body.data) return body.data;
@@ -11,7 +13,7 @@ export function buildCellSaveApplyRequest({
   sourcePath,
   requestId,
   dryRunOnly = false,
-  editInPlace = true,
+  editInPlace = DEFAULT_EDIT_IN_PLACE,
 }) {
   if (!state || !Array.isArray(state.commandLog)) {
     throw new Error("state.commandLog is required");
@@ -29,9 +31,9 @@ export function buildCellSaveApplyRequest({
     sourceDocumentHash: state.sourceDocumentHash,
     dryRunOnly,
     commandLog: state.commandLog,
-    // 대표님 지시(2026-07-24 정책 개정) — 검증 통과 결과를 원본 파일에
-    // 직접 반영한다(sandbox 사본 체이닝 대신).
-    // 기본값 true 유지(weboffice 앱). sandbox 사본 흐름(editor_clean)은 false.
+    // 기본은 새 사본 저장(대표님 12-11 17:32 — 07-24 의 원본 직접 수정
+    // 기본값을 되돌림). 원본 직접 수정은 호출자가 true 를 명시하고 서버가
+    // 허용할 때만 동작한다(서버 스위치 HWPX_WEB_OFFICE_DISABLE_IN_PLACE).
     editInPlace,
   };
 }
@@ -42,7 +44,7 @@ export async function postCellSaveApply({
   endpoint = DEFAULT_CELL_SAVE_ENDPOINT,
   requestId,
   dryRunOnly = false,
-  editInPlace = true,
+  editInPlace = DEFAULT_EDIT_IN_PLACE,
   fetchImpl = globalThis.fetch,
 }) {
   const payload = buildCellSaveApplyRequest({

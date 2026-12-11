@@ -217,6 +217,8 @@ import { matchParaAxisChange } from "./weboffice/format_parpr_matcher.mjs";
 
 const SAMPLE = "tests/fixtures/hwpx/corpus/fx_metadata_form.hwpx";
 const $ = (s) => document.querySelector(`[data-role=${s}]`);
+// innerHTML 에 넣는 문자열(AI 제안·소스 값·타이핑 내용)은 문서·이미지에서 유래하므로 반드시 이스케이프(D-12)
+const esc=(s)=>String(s??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
 
 let state = null, defs = {}, blocks = [], tables = {}, lastReason = "";
 let aiFilled = new Set();   // AI가 채운 paragraphId
@@ -493,10 +495,10 @@ function renderSide(){
   $("metrics").innerHTML=`<span>문단 ${state.paragraphs.length}</span><span>dirty ${state.dirty}</span><span>편집 ${state.commandLog.length}</span><span>undo ${state.undoStack.length}</span>`;
   const log=state.commandLog;
   $("log").innerHTML=log.length?log.map(c=>{ let d="";
-    if(c.payload?.insertText!==undefined)d=`"${c.payload.insertText}" @${c.payload.caretOffset}`;
-    else if(c.commandType==="APPLY_FORMAT")d=`charPr→#${c.payload?.targetCharPrIDRef}`;
-    else if(c.after!==undefined)d=`"${(c.before||"").slice(0,8)}"→"${(c.after||"").slice(0,8)}"`;
-    return `<li><span class="ct">${c.commandType}</span> <span class="muted">${d}</span></li>`; }).join(""):'<li class="muted">편집 없음</li>';
+    if(c.payload?.insertText!==undefined)d=`"${esc(c.payload.insertText)}" @${esc(c.payload.caretOffset)}`;
+    else if(c.commandType==="APPLY_FORMAT")d=`charPr→#${esc(c.payload?.targetCharPrIDRef)}`;
+    else if(c.after!==undefined)d=`"${esc((c.before||"").slice(0,8))}"→"${esc((c.after||"").slice(0,8))}"`;
+    return `<li><span class="ct">${esc(c.commandType)}</span> <span class="muted">${d}</span></li>`; }).join(""):'<li class="muted">편집 없음</li>';
 }
 function renderStatus(){
   const p=activePara(); const ok=["OK","COMPOSITION_STARTED",""].includes(lastReason);
@@ -585,8 +587,8 @@ function renderReview(){
   if(!aiProposals.length){ el.innerHTML='<li class="muted">아직 AI 채움 없음</li>'; return; }
   el.innerHTML=aiProposals.map(p=>{
     const lo=p.confidence<0.85?" lo":"";
-    return `<li data-pid="${p.pid}"><span class="cf${lo}">${Math.round(p.confidence*100)}%</span>`+
-      `<span class="lab">${(p.label||"?").slice(0,10)}</span> → <span class="val">${p.value}</span></li>`;
+    return `<li data-pid="${esc(p.pid)}"><span class="cf${lo}">${Math.round(p.confidence*100)}%</span>`+
+      `<span class="lab">${esc((p.label||"?").slice(0,10))}</span> → <span class="val">${esc(p.value)}</span></li>`;
   }).join("");
   el.querySelectorAll("li[data-pid]").forEach(li=>{
     li.onclick=()=>{ state=setCaret(state,li.dataset.pid,0); lastReason=""; renderAll();

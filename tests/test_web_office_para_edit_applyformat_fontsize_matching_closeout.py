@@ -13,6 +13,7 @@ from pathlib import Path
 
 PR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PR))
+from scripts.hwpx.web_office.lock_pins import lock_diff_argv  # 승인된 변경 파일은 핀으로 잠금
 
 CLOSEOUT_DOC = (
     PR / "docs/architecture/web_office_para_edit_applyformat_fontsize_matching_closeout.md"
@@ -168,7 +169,7 @@ def test_locked_files_unchanged_vs_baseline():
         )
     for rel in LOCKED_VS_BASELINE:
         r = subprocess.run(
-            ["git", "diff", BASELINE_COMMIT, "--", rel],
+            lock_diff_argv(BASELINE_COMMIT, rel),
             capture_output=True,
             text=True,
             cwd=str(PR),

@@ -1,4 +1,4 @@
-﻿"""WEB-OFFICE-PARA-EDIT-APPLYFORMAT-TOOLBAR-COMMAND-01 준공검사.
+"""WEB-OFFICE-PARA-EDIT-APPLYFORMAT-TOOLBAR-COMMAND-01 준공검사.
 
 applyFormatToSelection helper (JS) → APPLY_FORMAT command 발급 →
 commandLog append-only 적재 회로의 정적·동적 검증.
@@ -21,6 +21,9 @@ PREVIEW_TSX = (PR / "frontend/web_office_viewer/components/"
                       "WebOfficeFormatPreview.tsx")
 SMOKE_JS = (PR / "frontend/web_office_viewer/"
                   "para_edit_apply_format_smoke.mjs")
+if str(PR) not in sys.path:
+    sys.path.insert(0, str(PR))
+from scripts.hwpx.web_office.lock_pins import lock_diff_argv  # 승인된 변경 파일은 핀으로 잠금
 BASELINE_COMMIT = "b992ad6"  # 중첩표 읽기/쓰기 대칭 준공 후 갱신 (f119308 → b992ad6)
 
 REQUIRED_STATE_PATTERNS = [
@@ -165,7 +168,7 @@ def _check_locked_files() -> list[dict]:
     for rel in LOCKED_FILES_VS_BASELINE:
         try:
             r = subprocess.run(
-                ["git", "diff", BASELINE_COMMIT, "--", rel],
+                lock_diff_argv(BASELINE_COMMIT, rel),
                 capture_output=True, text=True, cwd=str(PR), timeout=20)
         except (FileNotFoundError, subprocess.TimeoutExpired) as e:
             findings.append({"code": "GIT_DIFF_FAILED", "level": "WARN",

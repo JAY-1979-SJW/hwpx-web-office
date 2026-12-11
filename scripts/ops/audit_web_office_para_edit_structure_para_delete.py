@@ -11,6 +11,9 @@ PR = Path(__file__).resolve().parents[2]
 if str(PR) not in sys.path:
     sys.path.insert(0, str(PR))
 
+if str(PR) not in sys.path:
+    sys.path.insert(0, str(PR))
+from scripts.hwpx.web_office.lock_pins import lock_diff_argv  # 승인된 변경 파일은 핀으로 잠금
 BASELINE_COMMIT = "66f5870"
 
 REQUIRED_FILES = [
@@ -99,7 +102,7 @@ def audit() -> dict:
     # 7. baseline 이후 잠금 자재 무수정
     for rel in LOCKED_FILES_VS_BASELINE:
         r = subprocess.run(
-            ["git", "diff", BASELINE_COMMIT, "--", rel],
+            lock_diff_argv(BASELINE_COMMIT, rel),
             capture_output=True, text=True, cwd=str(PR), timeout=20)
         if r.returncode != 0 or r.stdout.strip():
             findings.append({"code": "LOCKED_FILE_CHANGED",
