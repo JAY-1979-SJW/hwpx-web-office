@@ -1,4 +1,4 @@
-﻿"""WEB-OFFICE-PARA-EDIT-APPLYFORMAT-MATCHING-EXISTING-CHARPR-CLOSEOUT-01.
+"""WEB-OFFICE-PARA-EDIT-APPLYFORMAT-MATCHING-EXISTING-CHARPR-CLOSEOUT-01.
 
 bold/underline/italic existing charPr matching 부분 준공 동결의 정적 검증.
 """
@@ -16,6 +16,9 @@ if str(PR) not in sys.path:
 
 CLOSEOUT_DOC = (PR / "docs/architecture/"
                    "web_office_para_edit_applyformat_matching_existing_charpr_closeout.md")
+if str(PR) not in sys.path:
+    sys.path.insert(0, str(PR))
+from scripts.hwpx.web_office.lock_pins import lock_diff_argv  # 승인된 변경 파일은 핀으로 잠금
 BASELINE_COMMIT = "b992ad6"  # 중첩표 읽기/쓰기 대칭 준공 후 갱신 (f119308 → b992ad6)
 
 DOC_REQUIRED_IN_SCOPE = [
@@ -150,7 +153,7 @@ def _check_locked_files() -> list[dict]:
     for rel in LOCKED_FILES_VS_BASELINE:
         try:
             r = subprocess.run(
-                ["git", "diff", BASELINE_COMMIT, "--", rel],
+                lock_diff_argv(BASELINE_COMMIT, rel),
                 capture_output=True, text=True, cwd=str(PR), timeout=20)
         except (FileNotFoundError, subprocess.TimeoutExpired) as e:
             findings.append({"code": "GIT_DIFF_FAILED", "level": "WARN",

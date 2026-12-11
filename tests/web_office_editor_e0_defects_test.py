@@ -447,16 +447,10 @@ def _para_save(load: dict, after: str, out_dir: Path):
         project_root=PR, output_dir=out_dir)
 
 
-_PARA_LOCK = ("paragraph_save_verify7.py 는 15개 시험이 기준 커밋 대비 «변경 없음»으로 "
-              "잠가 둔 파일 — 잠금 기준선 갱신(대표님 결정) 전에는 고치지 않는다. "
-              "수정안: 셀 쪽과 같이 `after not in blob` → xml_text_count(blob, after)==0")
-
-
+# paragraph_save_verify7.py 수정과 잠금 기준선(핀) 갱신: 대표님 12-11 18:14 «권장대로 모두 진행»
 @pytest.mark.parametrize("value", [
-    "abc",
-    pytest.param("R&D <x>", marks=pytest.mark.xfail(strict=True, reason=_PARA_LOCK)),
-    pytest.param("a>b", marks=pytest.mark.xfail(strict=True, reason=_PARA_LOCK)),
-    pytest.param("A&amp;B", marks=pytest.mark.xfail(strict=True, reason=_PARA_LOCK)),
+    "abc", "R&D <x>", "a>b", "A&amp;B", "a<b", "x>y", 'say "hi"', "it's",
+    "😀 emoji", "가" * 300,
 ])
 def test_d6_para_save_v2_handles_xml_special_values(client, dirs, value):
     out, _up = dirs
@@ -638,3 +632,23 @@ def test_d13_patch_file_removed_even_when_e2e_raises(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError):
         _apply_fmt(proj, "uploads/mine.hwpx")
     assert not list((proj / "tmp" / "out").glob("__hdrpatch_*"))
+
+
+# ══ 잠금 핀(대표님 12-11 18:14 승인) ═════════════════════════════════
+
+def test_lock_pin_matches_approved_para_verify7_and_detects_change(tmp_path):
+    from scripts.hwpx.web_office.lock_pins import PINS, file_pin, lock_diff_argv
+    rel = "scripts/hwpx/web_office/paragraph_save_verify7.py"
+    assert file_pin(PR / rel) == PINS[rel]
+    ok = subprocess.run(lock_diff_argv("HEAD", rel), capture_output=True,
+                        text=True, cwd=str(PR), check=False)
+    assert ok.returncode == 0 and not ok.stdout.strip()
+    # 핀이 어긋나면(승인 뒤 또 바뀜) 출력이 생겨 잠금 시험이 실패한다
+    fake = tmp_path / "x.py"
+    fake.write_text("changed", encoding="utf-8")
+    bad = subprocess.run(
+        [sys.executable, "-c", lock_diff_argv("HEAD", rel)[2], str(fake),
+         PINS[rel]], capture_output=True, text=True, check=False)
+    assert "PIN_MISMATCH" in bad.stdout
+    # 핀 없는 파일은 기존 git diff 잠금 그대로
+    assert lock_diff_argv("b992ad6", "a.py")[:3] == ["git", "diff", "b992ad6"]

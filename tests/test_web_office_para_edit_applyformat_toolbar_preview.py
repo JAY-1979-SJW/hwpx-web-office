@@ -18,6 +18,7 @@ import pytest
 
 PR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PR))
+from scripts.hwpx.web_office.lock_pins import lock_diff_argv  # 승인된 변경 파일은 핀으로 잠금
 
 from scripts.hwpx.web_office.charpr_inventory import char_pr_defs_only  # ruff: ignore[module-import-not-at-top-of-file]
 from scripts.hwpx.web_office.render_payload import build_render_payload  # ruff: ignore[module-import-not-at-top-of-file]
@@ -218,7 +219,7 @@ def test_locked_files_unchanged_vs_baseline():
         )
     for rel in LOCKED_FILES:
         r = subprocess.run(
-            ["git", "diff", BASELINE_COMMIT, "--", rel],
+            lock_diff_argv(BASELINE_COMMIT, rel),
             capture_output=True,
             text=True,
             cwd=str(PR),

@@ -18,6 +18,7 @@ import pytest
 
 PR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PR))
+from scripts.hwpx.web_office.lock_pins import lock_diff_argv  # 승인된 변경 파일은 핀으로 잠금
 
 SMOKE_JS = PR / "frontend/web_office_viewer/para_edit_apply_format_smoke.mjs"
 STATE_MJS = PR / "frontend/web_office_viewer/para_edit_state.mjs"
@@ -259,7 +260,7 @@ def test_locked_backend_unchanged_vs_abebab6():
         )
     for rel in LOCKED_VS_ABEBAB6:
         r = subprocess.run(
-            ["git", "diff", BASELINE_COMMIT, "--", rel],
+            lock_diff_argv(BASELINE_COMMIT, rel),
             capture_output=True,
             text=True,
             cwd=str(PR),
