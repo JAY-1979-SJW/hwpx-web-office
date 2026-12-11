@@ -63,6 +63,23 @@ def _read_blob(zip_path: Path) -> str:
     return "".join(blob_parts)
 
 
+def xml_text_count(blob: str, value: str) -> int:
+    """XML 원문 blob 안에서 «값» 이 몇 번 나오는지 센다 — 이스케이프 형태 포함.
+
+    writer 는 값을 XML 텍스트로 쓰므로 `&` `<` `>` 는 `&amp;` `&lt;` `&gt;`
+    로 저장된다. blob 은 압축 해제한 XML 원문이라 값 문자열을 그대로 세면
+    이 문자가 든 값이 «없음» 으로 보여 거짓 FAIL(D-6)이 났다. 그래서
+    원형·텍스트 이스케이프형·따옴표까지 이스케이프한 형을 모두 세어 가장
+    큰 값을 쓴다(셋은 서로 다른 저장 방식의 같은 값이다).
+    """
+    if not value:
+        return blob.count(value)   # 빈 값은 원래 동작(항상 «있음») 유지
+    from xml.sax.saxutils import escape
+    forms = {value, escape(value),
+             escape(value, {'"': "&quot;", "'": "&apos;"})}
+    return max(blob.count(f) for f in forms)
+
+
 def verify7(
     *,
     source_path: Path,
@@ -148,7 +165,7 @@ def verify7(
     if output_path.is_file():
         blob = _read_blob(output_path)
         for cmd in accepted_commands:
-            occ = blob.count(cmd.after)
+            occ = xml_text_count(blob, cmd.after)
             # 같은 value 가 여러 명령에 등장할 수 있으므로 적용 명령 수 합산
             expected_min = sum(
                 1 for c2 in accepted_commands if c2.after == cmd.after)

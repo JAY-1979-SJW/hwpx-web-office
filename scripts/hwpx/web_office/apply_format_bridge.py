@@ -10,6 +10,7 @@ id 해석(문서에 이미 있는지 찾기, 없으면 append)은 이 브리지�
 from __future__ import annotations
 
 import sys
+import uuid
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -81,7 +82,9 @@ def resolve_and_apply_format(
         new_header, target_id = append_char_pr_with_overrides(
             header_bytes, current_id, overrides)
         tmp_dir.mkdir(parents=True, exist_ok=True)
-        patched = tmp_dir / f"__hdrpatch_{source_path.stem}.hwpx"
+        # 요청마다 고유 이름 — 같은 원본에 서식 요청이 겹쳐도 서로 덮어쓰지 않는다
+        patched = tmp_dir / (
+            f"__hdrpatch_{source_path.stem}_{uuid.uuid4().hex[:12]}.hwpx")
         with zipfile.ZipFile(source_path) as z_in, \
                 zipfile.ZipFile(patched, "w") as z_out:
             for name in z_in.namelist():
@@ -92,19 +95,22 @@ def resolve_and_apply_format(
         apply_source = patched
         char_pr_created = True
 
-    result = run_para_edit_e2e(
-        source_path=apply_source, output_path=output_path,
-        scenario=SCENARIO_APPLY_FORMAT,
-        paragraph_id=paragraph_id,
-        range_anchor=range_anchor, range_focus=range_focus,
-        target_char_pr_id=target_id,
-        allow_writer=True,
-    )
-    if char_pr_created and apply_source != source_path:
-        try:
-            apply_source.unlink()
-        except OSError:
-            pass
+    try:
+        result = run_para_edit_e2e(
+            source_path=apply_source, output_path=output_path,
+            scenario=SCENARIO_APPLY_FORMAT,
+            paragraph_id=paragraph_id,
+            range_anchor=range_anchor, range_focus=range_focus,
+            target_char_pr_id=target_id,
+            allow_writer=True,
+        )
+    finally:
+        # 예외로 끝나도 임시 파일을 남기지 않는다(D-13)
+        if char_pr_created and apply_source != source_path:
+            try:
+                apply_source.unlink()
+            except OSError:
+                pass
     result["resolvedCharPrIDRef"] = target_id
     result["charPrCreated"] = char_pr_created
     return result

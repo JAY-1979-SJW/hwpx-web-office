@@ -1,8 +1,9 @@
-/* save_controller — 검증(+readback) 후 원본 파일 직접 반영.
+/* save_controller — 검증(+readback) 후 새 사본(sandbox) 저장.
  *
- * save_apply_bridge(postCellSaveApply) 위. editInPlace 정책(2026-07-24,
- * 대표님 지시) — sandbox 산출물로 verify7 검증까지 마친 뒤 원본에
- * 덮어쓴다. writer 직접 호출 없음.
+ * save_apply_bridge(postCellSaveApply) 위. 기본은 새 사본 저장이다
+ * (대표님 12-11 17:32 — 07-24 의 원본 직접 수정 기본값을 되돌림). 원본
+ * 직접 수정(editInPlace)은 호출자가 명시하고 서버가 허용할 때만 동작하며,
+ * 그 응답은 editedInPlace 로 알려 준다. writer 직접 호출 없음.
  */
 import { postCellSaveApply } from "../save_apply_bridge.mjs";
 
