@@ -11,6 +11,7 @@ export function buildCellSaveApplyRequest({
   sourcePath,
   requestId,
   dryRunOnly = false,
+  editInPlace = true,
 }) {
   if (!state || !Array.isArray(state.commandLog)) {
     throw new Error("state.commandLog is required");
@@ -30,7 +31,8 @@ export function buildCellSaveApplyRequest({
     commandLog: state.commandLog,
     // 대표님 지시(2026-07-24 정책 개정) — 검증 통과 결과를 원본 파일에
     // 직접 반영한다(sandbox 사본 체이닝 대신).
-    editInPlace: true,
+    // 기본값 true 유지(weboffice 앱). sandbox 사본 흐름(editor_clean)은 false.
+    editInPlace,
   };
 }
 
@@ -40,10 +42,11 @@ export async function postCellSaveApply({
   endpoint = DEFAULT_CELL_SAVE_ENDPOINT,
   requestId,
   dryRunOnly = false,
+  editInPlace = true,
   fetchImpl = globalThis.fetch,
 }) {
   const payload = buildCellSaveApplyRequest({
-    state, sourcePath, requestId, dryRunOnly,
+    state, sourcePath, requestId, dryRunOnly, editInPlace,
   });
   if (payload.status === "NOOP") return payload;
   if (typeof fetchImpl !== "function") {

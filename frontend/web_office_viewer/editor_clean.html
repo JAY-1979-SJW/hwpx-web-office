@@ -269,10 +269,10 @@ async function save(){
   if(!cellState||!loaded) return;
   setStatus("load","저장 중(sandbox 사본 + readback 검증) …");
   try{
-    const r=await postCellSaveApply({ state:cellState, sourcePath:loaded.sourcePath, requestId:"clean-"+Date.now() });
+    const r=await postCellSaveApply({ state:cellState, sourcePath:loaded.sourcePath, requestId:"clean-"+Date.now(), editInPlace:false });
     if(r && r.status==="FAILED"){ setStatus("fail","저장 거부: "+(r.errors?.[0]?.code||"")); return; }
     const d=r.data||r;
-    lastOutput=d.outputFileName||null;
+    lastOutput=d.editedInPlace?null:(d.outputFileName||null);
     setStatus("ok","저장 완료 — verify7 통과 · sandbox 사본 생성 · 원본 무수정. 편집본 다운로드 가능.");
     syncBtns();
   }catch(e){ setStatus("fail","저장 실패: "+e.message); }
